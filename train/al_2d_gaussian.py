@@ -11,7 +11,7 @@ from dataclasses import asdict
 from experiment import ExperimentConfig, run_experiment
 
 RESULTS_DIR = "./results"
-STRATEGIES = ["mean", "transport", "random"]
+STRATEGIES = ["mean", "transport", "projected", "random"]
 
 
 def load_configs(path="train/configs/configs_2d_gaussian.yml"):

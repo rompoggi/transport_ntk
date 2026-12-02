@@ -331,6 +331,39 @@ def compute_transport_kernel(model, x):
     return K_mean + K_cov
 
 
+def projected_shape_kernel(L, c, E, chunk=50):
+    """
+    Shape term of the tNTK with each Cholesky velocity c_e E_e replaced by its
+    tangent projection S L, where S Σ + Σ S = c_e (E_e Lᵀ + L E_eᵀ) (App. B.3.2, Lemma 4):
+        k(x, x') = Σ_e <S_x,e L_x, S_x',e L_x'>_F.
+    Without the projection this is c @ c.T.
+
+    L: (N, d, d) Cholesky factors, c: (N, m) chain-rule factors, E: (m, d, d) unit matrices.
+    """
+    F = torch.empty(len(L), E.numel(), dtype=torch.float64)
+    for i in range(0, len(L), chunk):
+        Lc = L[i:i + chunk, None].cpu().double()
+        dL = c[i:i + chunk, :, None, None].cpu().double() * E.double()
+        lam, U = torch.linalg.eigh(Lc @ Lc.mT)
+        Q = U.mT @ (dL @ Lc.mT + Lc @ dL.mT) @ U
+        S = U @ (Q / (lam[..., :, None] + lam[..., None, :])) @ U.mT
+        F[i:i + chunk] = (S @ Lc).flatten(1)
+    return (F @ F.t()).to(L.device, L.dtype)
+
+
+def compute_projected_transport_kernel(model, x):
+    """compute_transport_kernel with the shape term projected onto the tangent space of P₂."""
+    h = model.mean_net.get_feature_embeddings(x)
+    g = model.cov_net.get_feature_embeddings(x)
+    raw = model.cov_net.get_pre_activations(x)
+    with torch.no_grad():
+        L = model.cov_net(x)
+    c = torch.stack([torch.sigmoid(raw[:, 0]), torch.ones_like(raw[:, 1]), torch.sigmoid(raw[:, 2])], 1)
+    E = torch.zeros(3, 2, 2)
+    E[0, 0, 0] = E[1, 1, 0] = E[2, 1, 1] = 1
+    return 2.0 * (h @ h.t()) + 2 + projected_shape_kernel(L, c, E) * (g @ g.t() + 1.0)
+
+
 def compute_mean_kernel(model, x):
     """
     Mean-only last-layer NTK: k(xi, xj) = d * h(xi)^T h(xj).
@@ -487,7 +520,7 @@ def run_experiment(strategy: str, seed: int, config: ExperimentConfig):
     """
     Full AL loop for one strategy and seed.
 
-    strategy: 'transport', 'mean', or 'random'
+    strategy: 'transport', 'projected', 'mean', or 'random'
     Returns: {round_idx: {'total', 'mean', 'covariance'}}
     """
     device = get_device(config)
@@ -529,6 +562,8 @@ def run_experiment(strategy: str, seed: int, config: ExperimentConfig):
                 # Compute kernel
                 if strategy == 'transport':
                     K = compute_transport_kernel(model, x_pool)
+                elif strategy == 'projected':
+                    K = compute_projected_transport_kernel(model, x_pool)
                 elif strategy == 'mean':
                     K = compute_mean_kernel(model, x_pool)
 

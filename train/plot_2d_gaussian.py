@@ -80,8 +80,8 @@ scale_ell = 0.6 / n_viz
 
 from matplotlib.patches import Patch
 
-colors = {'random': 'black', 'mean': 'C0', 'transport': 'C3'}
-labels = {'random': 'Random', 'mean': 'NTK', 'transport': ' tNTK'}
+colors = {'random': 'black', 'mean': 'C0', 'transport': 'C3', 'projected': 'C2'}
+labels = {'random': 'Random', 'mean': 'NTK', 'transport': ' tNTK', 'projected': 'projected tNTK'}
 sizes = [config.n_init + r * config.batch_size for r in range(config.n_rounds + 1)]
 n_repeats = len(all_results['random'])
 
@@ -143,7 +143,7 @@ err_ylabels = [r'$\log\,(W_2^2)$',
                r'$\log\,({W_2^2}_{\mathrm{cov}})$']
 
 for ax, key, ylabel in zip(err_axes, err_keys, err_ylabels):
-    for s in ['transport', 'mean', 'random']:
+    for s in [s for s in colors if s in all_results]:
         vals = np.array([[r[i][key] for i in range(config.n_rounds + 1)]
                          for r in all_results[s]])
         mu = vals.mean(axis=0)
@@ -179,7 +179,7 @@ print(f"Saved to {OUTPUT_DIR}/fig_gaussian_2d_main.pdf")
 # Standalone legend PDF for panels C/D/E
 # ════════════════════════════════════════════════════════════════
 fig_leg = plt.figure(figsize=(4.5, 0.4))
-fig_leg.legend(err_handles, err_labels, loc='center', ncol=3,
+fig_leg.legend(err_handles, err_labels, loc='center', ncol=len(err_labels),
                frameon=False, fontsize=LEGEND_FS)
 fig_leg.savefig(os.path.join(OUTPUT_DIR, 'fig_gaussian_2d_main_legend.pdf'),
                 dpi=300, bbox_inches='tight')

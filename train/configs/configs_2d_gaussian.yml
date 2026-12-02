@@ -13,3 +13,4 @@
   gamma: 10.0
   stretch: 2.0
   sigma_base: 0.2
+  device: cpu

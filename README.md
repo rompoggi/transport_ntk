@@ -2,37 +2,10 @@
 
 Transport Neural Tangent Kernel (tNTK) for active learning of generative models (Ryu et al., NeurIPS 2026).
 
-## This fork: projected tNTK
+## This fork: Projected tNTK
 
-The tNTK quadratic form $h^\top G_\theta h = \lVert v^h \rVert^2_{L^2(\mu)}$ also counts the
-divergence-free part of the transport velocity, which moves particles without changing the
-distribution (Lemma 4). App. B.3.2 proposes replacing $v^h$ by its tangent projection
-$\Pi(v^h)$, which recovers the squared $W_2$ metric derivative exactly, and leaves it as future
-work. This fork implements it for the affine Gaussian models $T(x)(y) = b(x) + L(x)\,y$:
+The changes are explained in [PROJECT_tNTK.md](PROJECT_tNTK.md).
 
-$$
-\Pi v(z) = \dot b + S\,(z - b), \qquad S\,\Sigma + \Sigma\,S = \dot L L^\top + L \dot L^\top ,
-$$
-
-so each Cholesky velocity $\dot L = c_e E_e$ is replaced by $S L$ (Lyapunov equation, solved in
-the eigenbasis of $\Sigma$). $\dot L - S L = L\Omega$ with $\Omega$ skew: an infinitesimal rotation of
-the latent, invisible to $\nu = N(0, I)$. The mean term is unchanged.
-
-| file | change |
-|---|---|
-| `train/experiment.py` | `projected_shape_kernel`, `compute_projected_transport_kernel`, strategy `projected` |
-| `train/al_2d_gaussian.py`, `train/plot_2d_gaussian.py` | add the `projected` strategy |
-| `train/configs/configs_2d_gaussian.yml` | `device: cpu`, so the shipped run is reproduced exactly |
-| `train/al_ddim_gaussian.py` | App. E.2 (d-dimensional Gaussians), not in the original repository |
-| `train/check_projection.py` | W2 metric derivative and App. E.1 Fréchet-variance checks |
-| `eval/summarize_gaussian.py` | tables, paired projected − tNTK difference, figure |
-
-```bash
-pip install torch numpy matplotlib pyyaml tqdm
-./run_gaussian.sh
-```
-
-RESULTS_PLACEHOLDER
 
 Many experiments measure a whole *distribution* per condition; e.g. a population of
 cells per perturbation, a set of sentence embeddings per intent, a spread of

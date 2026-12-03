@@ -47,7 +47,7 @@ metric (App. C) and overestimates the Fréchet variance by up to about 1.7× at 
 | `train/experiment.py` | [`projected_shape_kernel`](train/experiment.py#L334), [`compute_projected_transport_kernel`](train/experiment.py#L354), strategy `projected` in [`run_experiment`](train/experiment.py#L565) |
 | `train/al_2d_gaussian.py`, `train/plot_2d_gaussian.py` | add the `projected` strategy |
 | `train/configs/configs_2d_gaussian.yml` | `device: cpu` (the default is MPS when available) |
-| `train/al_ddim_gaussian.py` | App. E.2 d-dimensional study (not in the original repository); kernels built in float64, since the selection's absolute nugget $\lambda = 10^{-3}$ is below float32 precision at $d = 25$ |
+| `train/al_ddim_gaussian.py` | App. E.2 d-dimensional study (not in the original repository); kernels built in float64, since the selection's absolute nugget $\lambda = 10^{-3}$ is below float32 precision (in float32 the tNTK selection degrades from $d = 5$ and fails at $d = 25$) |
 | `train/check_projection.py` | $W_2$ metric derivative and App. E.1 Fréchet-variance checks |
 | `eval/summarize_gaussian.py` | $W_2^2$ per round, paired projected − tNTK difference, figure |
 
@@ -77,3 +77,20 @@ python eval/summarize_gaussian.py results/gaussian_5d/*.pt --fig results/figures
 agree statistically, not bitwise. `al_ddim_gaussian.py --seed0 S --seeds N` runs seeds S…S+N−1 into `results/gaussian_<d>d/results_S.pt`,
 so seeds can be split across processes; `summarize_gaussian.py` concatenates them. The projected
 kernel stores $N\, d^3(d+1)/2$ features: about 1.6 GB at $d = 25$, too large at $d = 50$.
+
+## Results
+
+Test $W_2^2$ after the final round, mean ± standard error; Δ is the paired projected − tNTK
+difference (negative favours the projection).
+
+| setting | seeds | Random | NTK | tNTK | projected tNTK | Δ | projected better |
+|---|---|---|---|---|---|---|---|
+| 2D | 30 | 0.156 ± 0.010 | 0.208 ± 0.015 | 0.139 ± 0.004 | 0.139 ± 0.006 | +0.001 ± 0.006 | 47% |
+| $d = 5$ | 50 | 0.273 ± 0.010 | 0.249 ± 0.004 | 0.194 ± 0.003 | **0.178 ± 0.002** | −0.016 ± 0.003 | 80% |
+| $d = 10$ | 50 | 0.356 ± 0.016 | 0.333 ± 0.008 | 0.186 ± 0.002 | 0.182 ± 0.002 | −0.003 ± 0.002 | 64% |
+| $d = 25$ | 50 | 0.950 ± 0.017 | 1.001 ± 0.014 | 0.719 ± 0.008 | 0.714 ± 0.010 | −0.005 ± 0.010 | 60% |
+
+The tNTK beats NTK and Random at every $d$, as in Table S6 (absolute values differ: the random
+covariance field is drawn differently). The projection is exact for the Fréchet variance
+(`check_projection.py`: ratio 1.00 at every $d$, against 1.0–1.7 for the tNTK), but it improves
+active learning significantly only at $d = 5$.

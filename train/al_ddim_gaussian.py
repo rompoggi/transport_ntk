@@ -2,6 +2,11 @@
 with the E.2 ground truth, pool, model and training.
 
   python train/al_ddim_gaussian.py --d 5 --seeds 50
+  python train/al_ddim_gaussian.py --d 10 --field het --a 3 --strategies transport,projected --seeds 12
+  python train/al_ddim_gaussian.py --d 10 --strategies transport,projected,transport_bal,projected_bal
+
+Strategies: mean, transport, projected, random, and transport_bal / projected_bal, which rescale the
+mean and shape blocks of the kernel to the same average diagonal, keeping its overall scale (E3).
 """
 import argparse
 import os
@@ -88,28 +93,50 @@ def train_model(model, x, mu, L):
             break
 
 
-def kernel(model, x, strategy):
+def kernel_blocks(model, x, projected):
+    """Mean block d (h.h'+1) and shape block (g.g'+1) * shape, shape = c c^T (tNTK) or projected."""
     with torch.no_grad():
         _, L, h, g, u = (t.double() for t in model(x))
     d = model.d
-    if strategy == "mean":
-        return d * (h @ h.T)
     c = torch.where(model.diag, torch.sigmoid(u), torch.ones_like(u))
-    if strategy == "transport":
-        shape = c @ c.T
-    else:
+    if projected:
         E = torch.zeros(len(model.rows), d, d)
         E[torch.arange(len(model.rows)), model.rows, model.cols] = 1
         shape = projected_shape_kernel(L, c, E)
-    return d * (h @ h.T + 1) + (g @ g.T + 1) * shape
+    else:
+        shape = c @ c.T
+    return d * (h @ h.T + 1), (g @ g.T + 1) * shape
 
 
-def run_experiment(strategy, seed, d):
+def kernel(model, x, strategy):
+    if strategy == "mean":
+        with torch.no_grad():
+            h = model(x)[2].double()
+        return model.d * (h @ h.T)
+    Km, Ks = kernel_blocks(model, x, projected=strategy.startswith("projected"))
+    if strategy.endswith("_bal"):
+        return balance(Km, Ks)
+    return Km + Ks
+
+
+def balance(Km, Ks):
+    """Equal average diagonal for the mean and shape blocks, keeping the kernel's overall scale
+    (the selection's nugget and lam are absolute, so the scale matters)."""
+    tot = Km.diag().mean() + Ks.diag().mean()
+    return (Km / Km.diag().mean() + Ks / Ks.diag().mean()) * tot / 2
+
+
+def default_arch(d):
+    return (64, 2) if d <= 5 else (256, 3)
+
+
+def run_experiment(strategy, seed, d, field="e2", a=0.0, arch=None):
+    from fields import ground_truth as field_truth
     torch.manual_seed(seed)
     x_pool, x_test, train_indices = make_grids(d, seed)
-    mu_pool, L_pool = ground_truth(x_pool.numpy(), d)
-    mu_test, L_test = ground_truth(x_test.numpy(), d)
-    model = GaussianTransportNet(d, *((64, 2) if d <= 5 else (256, 3)))
+    mu_pool, L_pool = field_truth(x_pool.numpy(), d, field, a)
+    mu_test, L_test = field_truth(x_test.numpy(), d, field, a)
+    model = GaussianTransportNet(d, *(arch or default_arch(d)))
     results = {}
     for r in range(N_ROUNDS + 1):
         train_model(model, x_pool[train_indices], mu_pool[train_indices], L_pool[train_indices])
@@ -136,14 +163,21 @@ if __name__ == "__main__":
     ap.add_argument("--seeds", type=int, default=50)
     ap.add_argument("--seed0", type=int, default=0)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--field", default="e2", choices=["e2", "het"])
+    ap.add_argument("--a", type=float, default=0.0, help="heterogeneity strength for --field het")
+    ap.add_argument("--strategies", default=",".join(STRATEGIES))
+    ap.add_argument("--arch", default=None, help="WIDTHxDEPTH, e.g. 64x2 (default: App. E.2)")
     args = ap.parse_args()
-    out = args.out or f"results/gaussian_{args.d}d/results_{args.seed0}.pt"
+    strategies = args.strategies.split(",")
+    arch = tuple(int(v) for v in args.arch.split("x")) if args.arch else None
+    tag = f"gaussian_{args.d}d" + (f"_het{args.a:g}" if args.field == "het" else "") + (f"_{args.arch}" if args.arch else "")
+    out = args.out or f"results/{tag}/results_{args.seed0}.pt"
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    all_results = {s: [] for s in STRATEGIES}
-    all_indices = {s: [] for s in STRATEGIES}
+    all_results = {s: [] for s in strategies}
+    all_indices = {s: [] for s in strategies}
     for seed in range(args.seed0, args.seed0 + args.seeds):
-        for s in STRATEGIES:
-            res, idx = run_experiment(s, seed, args.d)
+        for s in strategies:
+            res, idx = run_experiment(s, seed, args.d, args.field, args.a, arch)
             all_results[s].append(res)
             all_indices[s].append(idx)
-        torch.save({"results": all_results, "indices": all_indices}, out)
+        torch.save({"results": all_results, "indices": all_indices, "args": vars(args)}, out)

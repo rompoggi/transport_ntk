@@ -1,0 +1,261 @@
+\documentclass{note}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{mathtools}
+\usepackage{booktabs}
+\usepackage{minted}
+\usepackage{tcolorbox}
+\tcbuselibrary{minted}
+
+\usemintedstyle{colorful}
+\setminted[python]{linenos, breaklines, fontsize=\footnotesize, xleftmargin=2em}
+
+\newtcolorbox[auto counter]{pbox}[2][]{
+  colback=white,
+  title={Code~\thetcbcounter: #2},
+  #1,fonttitle=\sffamily,
+  fontupper=\sffamily,
+  arc=10pt,
+  colframe=metabg,
+  coltitle=metafg,
+  colbacktitle=metabg,
+  toptitle=0.25cm,
+  bottomtitle=0.125cm
+}
+\crefname{tcb@cnt@pbox}{code}{code}
+\Crefname{tcb@cnt@pbox}{Code}{Code}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\tr}{\operatorname{tr}}
+\newcommand{\ip}[2]{\langle #1, #2 \rangle}
+\newcommand{\norm}[1]{\lVert #1 \rVert}
+
+\numberwithin{equation}{section}
+
+\title{Projected tNTK for the affine Gaussian model}
+\author{Romain Poggi}
+\date{\today}
+\metadata[Code]{fork of \texttt{biologicalML/transport\_ntk}, branch \texttt{projected-tntk}}
+
+\begin{document}
+
+\maketitle
+
+\section{Setting}
+
+The model is $T_\theta(x)(y) = b(x) + L(x)\,y$ with latent $\nu = N(0, I_d)$.
+So $T_\theta(x)_\# \nu = N(b(x), \Sigma(x))$ with $\Sigma = L L^\top$.
+$L$ is lower triangular, with a softplus on its diagonal.
+
+We index the $m = d(d+1)/2$ Cholesky entries by $e$.
+$E_e$ is the unit matrix of entry $e$.
+The network outputs raw values $u_e$, and $L = \sum_e \phi_e(u_e) E_e$ with $\phi_e$ the softplus on the diagonal and the identity off it.
+We write $c_e = \phi_e'(u_e)$: $c_e = \sigma(u_e) \in (0, 1)$ on the diagonal and $c_e = 1$ off it.
+
+$h(x)$ and $g(x)$ are the last hidden layers of the mean and Cholesky networks.
+On the last layer, the tNTK is
+\begin{equation}\label{eq:tntk}
+k^{\mathrm{tNTK}}(x, x') = \underbrace{d\,(h^\top h' + 1)}_{k_m(x, x')} + \underbrace{(g^\top g' + 1) \sum_{e=1}^{m} c_e c'_e}_{k_s(x, x')} .
+\end{equation}
+The first term is the mean block.
+The second term is the shape block.
+
+\section{The projection}
+
+A perturbation $(\dot b, \dot L)$ of the parameters moves the sample $z = b + L y$ with velocity
+\begin{equation}
+v^h(z) = \dot b + \dot L L^{-1} (z - b) .
+\end{equation}
+The tNTK counts $\norm{v^h}^2_{L^2(\mu)} = |\dot b|^2 + \norm{\dot L}_F^2$.
+
+Lemma 4 splits this energy as $\norm{v^h}^2 = |\mu'_h|^2 + \norm{w}^2$.
+The part $w$ moves samples along the density ellipses and leaves the distribution unchanged.
+Only $|\mu'_h|^2$ is the squared $W_2$ metric derivative.
+
+The tangent projection $\Pi(v^h)$ keeps the gradient part of $v^h$.
+For a linear field, the gradient fields are the symmetric matrices, so
+\begin{equation}\label{eq:lyap}
+\Pi v^h(z) = \dot b + S\,(z - b), \qquad S \Sigma + \Sigma S = \dot L L^\top + L \dot L^\top .
+\end{equation}
+This is a Lyapunov equation, with a unique symmetric solution since $\Sigma \succ 0$.
+
+We solve it in the eigenbasis of $\Sigma$.
+Write $\Sigma = U \Lambda U^\top$ and $Q = U^\top (\dot L L^\top + L \dot L^\top) U$.
+The equation becomes $\tilde S \Lambda + \Lambda \tilde S = Q$ for $\tilde S = U^\top S U$, so
+\begin{equation}\label{eq:solve}
+S = U \left[ \frac{Q_{ij}}{\lambda_i + \lambda_j} \right]_{ij} U^\top .
+\end{equation}
+
+The removed part is $\dot L - S L = L \Omega$ with $\Omega$ skew-symmetric.
+It is a rotation of the latent, which $\nu$ cannot see.
+Lemma 4 then reads $\norm{\dot L}_F^2 = \norm{S L}_F^2 + \norm{L \Omega}_F^2$.
+
+The mean block is unchanged, since the mean velocity $\dot b$ is already a gradient.
+In the shape block, each direction $\dot L_e = c_e E_e$ is replaced by $S_e L$, where $S_e$ solves \cref{eq:lyap} with $\dot L = \dot L_e$:
+\begin{equation}\label{eq:proj}
+k^{\mathrm{proj}}(x, x') = d\,(h^\top h' + 1) + (g^\top g' + 1) \sum_{e=1}^{m} \ip{S_e L}{S'_e L'}_F .
+\end{equation}
+The tNTK shape term $\sum_e c_e c'_e = \sum_e \ip{\dot L_e}{\dot L'_e}_F$ is the Knothe--Rosenblatt metric.
+The projected one is the Bures--Wasserstein metric.
+
+\Cref{code:proj} computes the shape sum in \cref{eq:proj}.
+Each condition gets a feature vector $F_x = (\mathrm{vec}(S_e L))_e \in \R^{m d^2}$, and the shape sum is the Gram matrix $F F^\top$.
+Lines 6--8 are \cref{eq:solve}.
+The memory cost is $N m d^2$, about 1.6\,GB at $d = 25$ for the pool.
+
+\begin{pbox}[label={code:proj}]{Projected shape term, \texttt{train/experiment.py}}
+\begin{minted}{python}
+def projected_shape_kernel(L, c, E, chunk=50):
+    F = torch.empty(len(L), E.numel(), dtype=torch.float64)
+    for i in range(0, len(L), chunk):
+        Lc = L[i:i + chunk, None].cpu().double()
+        dL = c[i:i + chunk, :, None, None].cpu().double() * E.double()
+        lam, U = torch.linalg.eigh(Lc @ Lc.mT)
+        Q = U.mT @ (dL @ Lc.mT + Lc @ dL.mT) @ U
+        S = U @ (Q / (lam[..., :, None] + lam[..., None, :])) @ U.mT
+        F[i:i + chunk] = (S @ Lc).flatten(1)
+    return (F @ F.t()).to(L.device, L.dtype)
+\end{minted}
+\end{pbox}
+
+\Cref{code:blocks} builds the two blocks of \cref{eq:tntk,eq:proj}.
+The only difference between the tNTK and the projection is line 11 against lines 7--9.
+
+The kernels are built in float64.
+The selection adds an absolute nugget $\lambda = 10^{-3}$, which is below float32 precision for these kernels.
+In float32, the tNTK selection degrades from $d = 5$ and the Cholesky fails at $d = 25$.
+
+\begin{pbox}[label={code:blocks}]{Mean and shape blocks, \texttt{train/al\_ddim\_gaussian.py}}
+\begin{minted}{python}
+def kernel_blocks(model, x, projected):
+    with torch.no_grad():
+        _, L, h, g, u = (t.double() for t in model(x))
+    d = model.d
+    c = torch.where(model.diag, torch.sigmoid(u), torch.ones_like(u))
+    if projected:
+        E = torch.zeros(len(model.rows), d, d)
+        E[torch.arange(len(model.rows)), model.rows, model.cols] = 1
+        shape = projected_shape_kernel(L, c, E)
+    else:
+        shape = c @ c.T
+    return d * (h @ h.T + 1), (g @ g.T + 1) * shape
+\end{minted}
+\end{pbox}
+
+\section{Balancing}
+
+Balancing is not in the paper.
+It is a heuristic added to test how much the mean block matters.
+
+Let $\bar k_m$ and $\bar k_s$ be the average diagonals of the two blocks over the pool.
+The balanced kernel is
+\begin{equation}\label{eq:bal}
+k^{\mathrm{bal}} = \frac{\bar k_m + \bar k_s}{2} \left( \frac{k_m}{\bar k_m} + \frac{k_s}{\bar k_s} \right) .
+\end{equation}
+Both blocks then have the same average diagonal.
+The average diagonal of the whole kernel is unchanged.
+This matters because the nugget $\lambda$ of the selection is absolute.
+
+The balanced diagonal is no longer the Fréchet variance condition by condition.
+It only matches it on average over the pool.
+
+\Cref{code:bal} applies \cref{eq:bal} to either kernel.
+The strategies \texttt{transport\_bal} and \texttt{projected\_bal} use it.
+
+\begin{pbox}[label={code:bal}]{Balanced kernels, \texttt{train/al\_ddim\_gaussian.py}}
+\begin{minted}{python}
+def kernel(model, x, strategy):
+    if strategy == "mean":
+        with torch.no_grad():
+            h = model(x)[2].double()
+        return model.d * (h @ h.T)
+    Km, Ks = kernel_blocks(model, x, projected=strategy.startswith("projected"))
+    if strategy.endswith("_bal"):
+        return balance(Km, Ks)
+    return Km + Ks
+
+def balance(Km, Ks):
+    tot = Km.diag().mean() + Ks.diag().mean()
+    return (Km / Km.diag().mean() + Ks / Ks.diag().mean()) * tot / 2
+\end{minted}
+\end{pbox}
+
+\section{Why the dimension matters}
+
+The mean has $d$ outputs, but the Cholesky factor has $m = d(d+1)/2$ entries.
+So the shape block sums $m$ terms where the mean block sums $d$.
+
+On the diagonal, \cref{eq:tntk} gives
+\begin{equation}
+k_m(x, x) = d\,(\norm{h}^2 + 1), \qquad k_s(x, x) = (\norm{g}^2 + 1) \sum_{e=1}^{m} c_e^2 .
+\end{equation}
+The $m - d = d(d-1)/2$ off-diagonal entries have $c_e = 1$, and the $d$ diagonal entries have $c_e \in (0, 1)$.
+So $\sum_e c_e^2 \geq d(d-1)/2$.
+
+With $\rho = (\norm{g}^2 + 1) / (\norm{h}^2 + 1)$, the shape share of the diagonal is
+\begin{equation}\label{eq:share}
+\frac{k_s(x, x)}{k_m(x, x) + k_s(x, x)} \;\geq\; 1 - \frac{2}{2 + \rho\,(d - 1)} .
+\end{equation}
+It goes to 1 at rate $1/d$.
+The bound only gives the rate, since $\rho$ depends on the trained features.
+
+The projected shape block has the same order.
+At $\Sigma = I$, \cref{eq:lyap} gives $S_e = c_e (E_e + E_e^\top)/2$.
+So $\norm{S_e}_F^2 = c_e^2 / 2$ off the diagonal and $c_e^2$ on it.
+The projected shape diagonal is $(\norm{g}^2 + 1)\big(\tfrac{1}{2}\sum_{e \text{ off}} c_e^2 + \sum_{e \text{ diag}} c_e^2\big)$, still of order $d^2$.
+
+The same computation shows how much the tNTK overcounts.
+At $\Sigma = I$, the ratio of the two shape diagonals is
+\begin{equation}\label{eq:ratio}
+\frac{d(d-1)/2 + D}{d(d-1)/4 + D} \;\xrightarrow[d \to \infty]{}\; 2, \qquad D = \sum_{e \text{ diag}} c_e^2 \leq d .
+\end{equation}
+At $\Sigma = I$, each off-diagonal direction is half rotation, and the tNTK counts the rotation as motion.
+For a general $\Sigma$, the ratio depends on the spectrum of $\Sigma$, but it is always at least 1, since $\Pi$ is an orthogonal projection.
+
+Three consequences follow.
+
+For $d \geq 10$, the kernel is almost only its shape block.
+The selection then depends almost only on the Cholesky features $g$, and barely on the mean features $h$.
+
+The projection changes the kernel that drives the selection.
+It shrinks the squared norm of each shape direction by a factor of at least 1, which depends on $\Sigma(x)$.
+So it changes which conditions look uncertain, not only the overall scale.
+
+Balancing undoes the concentration on average.
+It forces the shape share of the average diagonal back to $1/2$.
+
+\Cref{tab:dim} and \cref{fig:dim} measure both effects on the App.~E.2 field, for round-0 models (3 seeds, 6 conditions per seed).
+The ratio is the kernel diagonal over the leading-order Fréchet variance, measured by Monte Carlo.
+The tNTK ratio grows to 1.73, close to the value 2 of \cref{eq:ratio}.
+The projected ratio is 1.00 at every $d$, as expected.
+The balanced kernels match their unbalanced version on average, but not condition by condition.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{rccccc}
+\toprule
+& \multicolumn{4}{c}{kernel diagonal / Fréchet variance} & shape share \\
+\cmidrule(lr){2-5} \cmidrule(lr){6-6}
+$d$ & tNTK & projected & tNTK, balanced & projected, balanced & tNTK / projected \\
+\midrule
+2  & 1.14 & 1.00 & 1.14 (1.00--1.55) & 1.00 (0.92--1.06) & 0.54 / 0.48 \\
+5  & 1.44 & 1.00 & 1.46 (1.15--1.82) & 1.01 (0.84--1.25) & 0.84 / 0.77 \\
+10 & 1.64 & 1.00 & 1.69 (1.13--3.15) & 1.04 (0.68--1.94) & 0.98 / 0.97 \\
+25 & 1.69 & 1.00 & 1.69 (1.08--3.79) & 1.00 (0.64--2.27) & 1.00 / 1.00 \\
+50 & 1.73 & 1.00 & 1.77 (1.03--4.30) & 1.03 (0.59--2.48) & 1.00 / 1.00 \\
+\bottomrule
+\end{tabular}
+\caption{Mean over conditions, with the range for the balanced kernels.}
+\label{tab:dim}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{kernel_vs_d.pdf}
+\caption{Left: kernel diagonal over Fréchet variance; the bands are the range over conditions. Right: shape share of the kernel diagonal, \cref{eq:share}.}
+\label{fig:dim}
+\end{figure}
+
+\end{document}
